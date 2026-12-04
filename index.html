@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Service & Order Tracker</title>
+  <style>
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      background-color: #f4f6f8;
+      color: #333;
+      margin: 0;
+      padding: 20px;
+    }
+    .container { max-width: 1450px; margin: 0 auto; }
+    .header-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 16px;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    h2 { margin: 0; }
+    #last-updated { font-size: 0.85rem; color: #666; }
+
+    /* Filter Controls */
+    .filter-bar {
+      display: flex;
+      gap: 12px;
+      margin-bottom: 16px;
+      flex-wrap: wrap;
+    }
+    .filter-bar input, .filter-bar select {
+      padding: 10px 14px;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      font-size: 0.9rem;
+      background: #fff;
+    }
+    .filter-bar input { flex: 1; min-width: 240px; }
+
+    /* Table Styles */
+    .table-wrapper {
+      background: #fff;
+      border-radius: 8px;
+      box-shadow: 0 2px 6px rgba(0,0,0,0.08);
+      overflow-x: auto;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      text-align: left;
+      font-size: 0.88rem;
+    }
+    th, td {
+      padding: 10px 12px;
+      border-bottom: 1px solid #eee;
+      white-space: nowrap;
+    }
+    th {
+      background-color: #f8fafc;
+      font-weight: 600;
+      color: #475569;
+      position: sticky;
+      top: 0;
+    }
+    tr:hover { background-color: #f9fafb; }
+    td.wrap-text {
+      white-space: normal;
+      min-width: 160px;
+      max-width: 260px;
+    }
+
+    /* Inline Edit Inputs */
+    td input {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 6px 8px;
+      border: 1px solid #3b82f6;
+      border-radius: 4px;
+      font-size: 0.88rem;
+      min-width: 80px;
+    }
+
+    /* Buttons */
+    .btn {
+      padding: 6px 12px;
+      border: none;
+      border-radius: 5px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn-edit { background: #e2e8f0; color: #1e293b; }
+    .btn-edit:hover { background: #cbd5e1; }
+    .btn-save { background: #16a34a; color: #fff; margin-right: 4px; }
+    .btn-save:hover { background: #15803d; }
+    .btn-cancel { background: #ef4444; color: #fff; }
+    .btn-cancel:hover { background: #dc2626; }
+
+    /* Status Badges */
+    .badge {
+      padding: 4px 10px;
+      border-radius: 12px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      background-color: #e2e8f0;
+      color: #334155;
+      display: inline-block;
+    }
+    .status-done { background-color: #dcfce7; color: #166534; }
+    .status-progress { background-color: #fef9c3; color: #854d0e; }
+    .status-pending { background-color: #fee2e2; color: #991b1b; }
+  </style>
+</head>
+<body>
+
+  <div class="container">
+    <div class="header-bar">
+      <h2>Live Order & Repair Tracker</h2>
+      <span id="last-updated">Connecting to Google Sheets...</span>
+    </div>
+
+    <!-- Filter & Search Bar -->
+    <div class="filter-bar">
+      <input type="text" id="search-input" placeholder="Search OID, CID, Model, Problem, Message..." oninput="renderTable()">
+      <select id="status-filter" onchange="renderTable()">
+        <option value="ALL">All Statuses</option>
+      </select>
+    </div>
+
+    <div class="table-wrapper">
+      <table>
+        <thead>
+          <tr>
+            <th>Action</th>
+            <th>Timestamp</th>
+            <th>OID</th>
+            <th>CID</th>
+            <th>OID&amp;CID</th>
+            <th>PROBLEM</th>
+            <th>CONTACT?</th>
+            <th>MODEL</th>
+            <th>PRICE</th>
+            <th>STATUS</th>
+            <th>JREG</th>
+            <th>MESSAGE</th>
+          </tr>
+        </thead>
+        <tbody id="table-body">
+          <tr>
+            <td colspan="12" style="text-align: center; padding: 30px;">Loading data...</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <script>
+    const API_URL = "https://script.google.com/macros/s/AKfycby0U0VAEOMR-PH5uxVSiWgBhEmPW2k6Z6TfjRqCWK76YNn0axuICEAptAVlwhQMoLOh/exec";
+    const EDITABLE_COLS = ["OID", "CID", "OID&CID", "PROBLEM", "CONTACT?", "MODEL", "PRICE", "STATUS", "JREG", "MESSAGE"];
+    
+    let allRows = [];
+    let editingRowId = null; // Stores the _row number currently being edited
+
+    function getStatusClass(status) {
+      if (!status) return "";
+      const s = String(status).toLowerCase();
+      if (s.includes("done") || s.includes("complete") || s.includes("ready") || s.includes("paid")) return "status-done";
+      if (s.includes("progress") || s.includes("process") || s.includes("repair")) return "status-progress";
+      if (s.includes("pending") || s.includes("cancel") || s.includes("wait")) return "status-pending";
+      return "";
+    }
+
+    function formatTimestamp(ts) {
+      if (!ts) return "";
+      const date = new Date(ts);
+      return isNaN(date) ? ts : date.toLocaleString();
+    }
+
+    function updateStatusDropdown() {
+      const select = document.getElementById("status-filter");
+      const currentVal = select.value;
+      const statuses = [...new Set(allRows.map(r => String(r["STATUS"] || "").trim()).filter(Boolean))];
+      
+      select.innerHTML = `<option value="ALL">All Statuses (${allRows.length})</option>`;
+      statuses.forEach(st => {
+        const opt = document.createElement("option");
+        opt.value = st;
+        opt.textContent = st;
+        select.appendChild(opt);
+      });
+      if (statuses.includes(currentVal)) select.value = currentVal;
+    }
+
+    function renderTable() {
+      const tbody = document.getElementById("table-body");
+      const query = document.getElementById("search-input").value.toLowerCase();
+      const statusFilter = document.getElementById("status-filter").value;
+
+      // Filter rows based on search input and status dropdown
+      const filtered = allRows.filter(row => {
+        const matchesStatus = statusFilter === "ALL" || String(row["STATUS"] || "").trim() === statusFilter;
+        const matchesSearch = !query || Object.values(row).some(val => 
+          String(val).toLowerCase().includes(query)
+        );
+        return matchesStatus && matchesSearch;
+      });
+
+      let html = "";
+      filtered.forEach(row => {
+        const isEditing = editingRowId === row._row;
+
+        if (isEditing) {
+          // Render editable inputs for this row
+          html += `<tr data-row="${row._row}">
+            <td>
+              <button class="btn btn-save" onclick="saveRow(${row._row})">Save</button>
+              <button class="btn btn-cancel" onclick="cancelEdit()">Cancel</button>
+            </td>
+            <td>${formatTimestamp(row["Timestamp"])}</td>
+            ${EDITABLE_COLS.map(col => `
+              <td><input type="text" id="edit-${row._row}-${col}" value="${String(row[col] ?? "").replace(/"/g, '&quot;')}"></td>
+            `).join("")}
+          </tr>`;
+        } else {
+          // Render normal read view
+          const statusText = row["STATUS"] || "";
+          html += `<tr>
+            <td><button class="btn btn-edit" onclick="startEdit(${row._row})">Edit</button></td>
+            <td>${formatTimestamp(row["Timestamp"])}</td>
+            <td><strong>${row["OID"] || ""}</strong></td>
+            <td>${row["CID"] || ""}</td>
+            <td>${row["OID&CID"] || ""}</td>
+            <td class="wrap-text">${row["PROBLEM"] || ""}</td>
+            <td>${row["CONTACT?"] || ""}</td>
+            <td>${row["MODEL"] || ""}</td>
+            <td>${row["PRICE"] || ""}</td>
+            <td><span class="badge ${getStatusClass(statusText)}">${statusText}</span></td>
+            <td>${row["JREG"] || ""}</td>
+            <td class="wrap-text">${row["MESSAGE"] || ""}</td>
+          </tr>`;
+        }
+      });
+
+      tbody.innerHTML = html || `<tr><td colspan="12" style="text-align:center; padding: 20px;">No matching records found.</td></tr>`;
+    }
+
+    function startEdit(rowNum) {
+      editingRowId = rowNum;
+      renderTable();
+    }
+
+    function cancelEdit() {
+      editingRowId = null;
+      renderTable();
+    }
+
+    async function saveRow(rowNum) {
+      const updatedData = {};
+      EDITABLE_COLS.forEach(col => {
+        const inputEl = document.getElementById(`edit-${rowNum}-${col}`);
+        if (inputEl) updatedData[col] = inputEl.value;
+      });
+
+      const updatedLabel = document.getElementById("last-updated");
+      updatedLabel.textContent = "Saving changes to Google Sheets...";
+
+      // Optimistically update local table immediately
+      const targetIndex = allRows.findIndex(r => r._row === rowNum);
+      if (targetIndex > -1) {
+        allRows[targetIndex] = { ...allRows[targetIndex], ...updatedData };
+      }
+      editingRowId = null;
+      updateStatusDropdown();
+      renderTable();
+
+      try {
+        // Send POST request to Google Apps Script (text/plain avoids CORS preflight issues)
+        await fetch(API_URL, {
+          method: "POST",
+          headers: { "Content-Type": "text/plain;charset=utf-8" },
+          body: JSON.stringify({ _row: rowNum, data: updatedData })
+        });
+        updatedLabel.textContent = `Saved & synced at ${new Date().toLocaleTimeString()}`;
+      } catch (err) {
+        console.error("Save error:", err);
+        updatedLabel.textContent = "Error saving to Google Sheets.";
+      }
+    }
+
+    async function loadData() {
+      // Pause background refresh while user is actively editing a row
+      if (editingRowId !== null) return;
+
+      const updatedLabel = document.getElementById("last-updated");
+      try {
+        const response = await fetch(`${API_URL}?t=${new Date().getTime()}`);
+        allRows = await response.json();
+        
+        updateStatusDropdown();
+        renderTable();
+        updatedLabel.textContent = `Last synced: ${new Date().toLocaleTimeString()}`;
+      } catch (error) {
+        console.error("Sync error:", error);
+        updatedLabel.textContent = "Sync failed. Retrying in 30s...";
+      }
+    }
+
+    loadData();
+    setInterval(loadData, 30000);
+  </script>
+
+</body>
+</html>
